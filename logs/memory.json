@@ -10,5 +10,17 @@
   {
     "query": "Analyze ROAS drop in last 14 days",
     "ts": 1764349316.218279
+  },
+  {
+    "query": "Analyze ROAS drop in last 14 days",
+    "ts": 1764349578.380593
+  },
+  {
+    "query": "Analyze ROAS drop in last 14 days",
+    "timestamp": 1764925986.7105677
+  },
+  {
+    "query": "Analyze ROAS drop in last 14 days",
+    "timestamp": 1764926153.0257492
   }
 ]

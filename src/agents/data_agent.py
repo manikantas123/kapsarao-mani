@@ -1,27 +1,80 @@
 import pandas as pd
 from pathlib import Path
+from src.utils.schema import validate_schema, SchemaError
+from src.utils.logging import log_agent_event
+
 
 class DataAgent:
     def __init__(self, cfg):
         self.cfg = cfg
-        self.path = Path(cfg['data_path'])
+        self.path = Path(cfg["data_path"])
 
     def summarize(self, filters):
-        df = pd.read_csv(self.path)
-        # parse dates (dd-mm-yyyy or ISO)
-        df['date'] = pd.to_datetime(df['date'], dayfirst=True, errors='coerce')
-        # handle NaNs
-        df['spend'] = df['spend'].fillna(1)
-        df['purchases'] = df['purchases'].fillna(0)
-        # normalize campaign names (strip doublespaces)
-        df['campaign_name'] = df['campaign_name'].astype(str).str.replace('_',' ').str.replace('  ',' ').str.strip()
-        agg = df.groupby('campaign_name').agg({
-            'spend':'sum','impressions':'sum','clicks':'sum','purchases':'sum','revenue':'sum'
-        }).reset_index()
-        agg['ctr'] = agg['clicks'] / agg['impressions'].replace(0,1)
-        agg['roas'] = agg['revenue'] / agg['spend'].replace(0,1)
-        daily = df.groupby('date').agg({'spend':'sum','revenue':'sum','impressions':'sum','clicks':'sum'}).reset_index()
-        daily['roas'] = daily['revenue'] / daily['spend'].replace(0,1)
-        return {'by_campaign': agg.to_dict(orient='records'),
-                'daily': daily.to_dict(orient='records'),
-                'raw_head': df.head(12).to_dict(orient='records')}
+        try:
+            # -------- LOAD DATA --------
+            df = pd.read_csv(self.path)
+            log_agent_event("data_agent", "Loaded CSV", {"rows": len(df)})
+
+            # -------- SCHEMA VALIDATION --------
+            required_cols = [
+                "campaign_name", "adset_name", "date", "spend",
+                "impressions", "clicks", "ctr", "purchases", "revenue", "roas",
+                "creative_type", "creative_message", "audience_type",
+                "platform", "country"
+            ]
+            validate_schema(df, required_cols)
+
+            # -------- TYPE CLEANING --------
+            df["date"] = pd.to_datetime(df["date"], dayfirst=True, errors="coerce")
+            df["spend"] = pd.to_numeric(df["spend"], errors="coerce").fillna(0)
+            df["impressions"] = pd.to_numeric(df["impressions"], errors="coerce").fillna(0).astype(int)
+            df["clicks"] = pd.to_numeric(df["clicks"], errors="coerce").fillna(0).astype(int)
+            df["purchases"] = pd.to_numeric(df["purchases"], errors="coerce").fillna(0).astype(int)
+            df["revenue"] = pd.to_numeric(df["revenue"], errors="coerce").fillna(0)
+
+            # recompute ratios safely
+            df["ctr"] = df["clicks"] / df["impressions"].replace(0, 1)
+            df["roas"] = df["revenue"] / df["spend"].replace(0, 1)
+
+            df = df.sort_values("date")
+            log_agent_event("data_agent", "Cleaned data", {"rows": len(df)})
+
+            # -------- DAILY AGGREGATION --------
+            daily = df.groupby("date").agg({
+                "spend": "sum",
+                "impressions": "sum",
+                "clicks": "sum",
+                "ctr": "mean",
+                "purchases": "sum",
+                "revenue": "sum",
+                "roas": "mean"
+            }).reset_index()
+
+            # -------- BASELINE / RECENT SPLIT --------
+            if len(daily) > 14:
+                baseline = daily.iloc[:-14].copy()
+                recent = daily.iloc[-14:].copy()
+            else:
+                baseline = daily.copy()
+                recent = daily.copy()
+
+            log_agent_event("data_agent", "Split baseline/recent", {
+                "baseline_rows": len(baseline),
+                "recent_rows": len(recent)
+            })
+
+            # ---- FINAL STRUCTURE ----
+            return {
+                "data": df,
+                "daily": daily,
+                "baseline": baseline,
+                "recent": recent
+            }
+
+        except SchemaError as e:
+            log_agent_event("data_agent", f"Schema Error: {str(e)}")
+            raise
+
+        except Exception as e:
+            log_agent_event("data_agent", f"Unexpected Error: {str(e)}")
+            raise
